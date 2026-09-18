@@ -2,7 +2,7 @@ Welcome to the KTB4-9th-Cloud wiki!
 
 ## 4주차 마일스톤
 
-- [M1] 애플리케이션 Docker Image 구성
+- [[ [M1] 애플리케이션 Docker Image 구성 | [M1] 애플리케이션 Docker Image 구성]]
 
 - [M2] Docker compose 기반 서비스 실행 환경 구성
 
