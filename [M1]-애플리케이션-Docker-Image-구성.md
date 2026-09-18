@@ -1,7 +1,5 @@
 # 서비스별 Dockerfile 작성 및 빌드 최적화 전략
 
-본 문서는 COSMOS 프로젝트의 핵심 백엔드 컴포넌트인 Spring Boot와 FastAPI의 컨테이너 이미지 경량화 및 빌드 속도 극대화를 위한 Dockerfile 설계 가이드이다.
-
 ---
 
 ## 목차
