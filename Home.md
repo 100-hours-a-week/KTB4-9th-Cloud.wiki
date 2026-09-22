@@ -8,4 +8,4 @@ Welcome to the KTB4-9th-Cloud wiki!
 
 - [M3] Docker compose 기반 CI/CD 파이프라인 구성
 
-- [M4] IaC를 활용한 기본 인프라(VPC, EC2, SG 등) 구성
+- [[ [M4] IaC를 활용한 기본 인프라(VPC, EC2, SG 등) 구성| IaC 설정 ]]
