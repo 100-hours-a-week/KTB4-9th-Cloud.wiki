@@ -1,6 +1,6 @@
 Welcome to the KTB4-9th-Cloud wiki!
 
-## 4주차 마일스톤
+## 클라우드 마일스톤
 
 - [[ [M1] 애플리케이션 Docker Image 구성 | [M1] 애플리케이션 Docker Image 구성]]
 
