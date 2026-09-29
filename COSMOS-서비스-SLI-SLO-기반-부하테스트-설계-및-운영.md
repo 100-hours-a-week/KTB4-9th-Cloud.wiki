@@ -289,7 +289,7 @@ print(f"총 {len(tokens)}개의 카카오 인증 토큰이 성공적으로 {TOKE
 import base64, json, hmac, hashlib, time
 
 # 백엔드 동일 환경변수 (JWT_SECRET)
-secret_b64 = '0SEnV8XmFZXx7lsCS6543y/t5YPyJOY6T3bvZg3VUG4='
+secret_b64 = ''
 key = base64.b64decode(secret_b64)
 
 header = {'alg': 'HS256', 'typ': 'JWT'}
