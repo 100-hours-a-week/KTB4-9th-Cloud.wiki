@@ -10,7 +10,7 @@
 
 ## 1. 마이그레이션 아키텍처 및 핵심 원칙
 
-1. **True Zero-Downtime 보장**:
+1. **True Zero-Downtime 설계**:
    - 컷오버 시점에 기존 DB에 읽기 전용(`read_only`)이나 테이블 락(`LOCK TABLES`)을 걸지 않는다.
    - 10 RPS 부하를 평시 응답 속도로 100% 처리하며 전환을 완료한다.
 2. **양방향 CDC(Bi-directional Replication) 필수 적용**:
