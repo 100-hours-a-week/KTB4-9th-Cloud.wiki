@@ -33,6 +33,7 @@ Welcome to the KTB4-9th-Cloud wiki!
 
 - [[ [COSMOS LLMOps 설계안 | COSMOS LLMOps 설계안]]
 
+- [[COSMOS 크로스 리전 제로 다운타임 DB 마이그레이션 완료 보고서 | COSMOS 크로스 리전 제로 다운타임 DB 마이그레이션 완료 보고서]]
 
 
 ## 클라우드 트러블슈팅
