@@ -27,7 +27,7 @@
 | Spring Core | 일반 기능 평균 35–85 RPS, 순간 Peak 160–198 RPS |
 | Spring Battle | 예상 Peak 183–229 RPS, 최대 275 RPS |
 | AI LLM 채점 | Core 요청의 3–5%, 처리시간 3–5초 |
-| Judge Worker | Core 요청의 기준 5%, 최대 10%, 평균 실행 3초, Queue 대기 SLO 20초 |
+| Judge Worker | Core 요청의 기준 5%, 최대 10%, Worker당 계획 처리량 2 jobs/s, 처리 p95 1.62초, 목표 완료 시간 10초 |
 | AI 문제 생성·전달 | FastAPI/Python 기반. 매일 01:00 문제 생성, 03:00 생성 문제 전달 |
 
 ## Core 연동 트래픽
@@ -39,7 +39,7 @@
 | Peak 하단 | 160 RPS | 5–8 RPS | 8–16 jobs/s |
 | Peak 상단 | 198 RPS | 6–10 RPS | 10–20 jobs/s |
 
-Judge 용량은 Worker 1개가 동시에 1개 작업을 처리하고, 평균 실행 3초·Queue 대기 SLO 20초·Peak 지속 30초를 기준으로 산정한다. 계산상 Peak 상단은 5–10개 Worker가 필요하며, 운영 최소값과 장애 여유를 포함한 HPA 범위는 별도 Autoscaling 단위에서 정의한다.
+Judge 용량은 Worker당 계획 처리량 2 jobs/s(실측 1.66 jobs/s), 처리 p95 1.62초, 목표 완료 시간 10초, Peak 지속 30초를 기준으로 산정한다. 상시 용량은 2노드 6 Worker이며, 산정 과정과 확장 범위는 11장 Judge Worker KEDA 단위에서 정의한다.
 
 # 1. Namespace
 
@@ -228,7 +228,7 @@ Pod 1개가 늘어나면 스케줄러가 노드에 CPU 1코어와 Memory 1Gi를 
 | Spring Battle | 1 / 2 CPU | 1 / 2Gi | Burstable | 초기 90 RPS/Pod 단위. Battle Peak는 replica 증가로 처리 |
 | AI LLM | 250m / 500m | 512Mi / 1Gi | Burstable | 3–5초 외부 LLM 대기 중심이므로 RPS가 아닌 Active Requests 기준 확장 |
 | Judge API | 250m / 1 CPU | 512Mi / 1Gi | Burstable | Queue 적재 중심. 처리량 실측 전까지 RPS·CPU HPA를 보조 기준으로 사용 |
-| Judge Worker | 2.5 / 2.5 CPU | 2 / 2Gi | Guaranteed | 2 RPS 부하 기준 평균 약 1.93코어에 약 30% 여유. Queue depth·oldest age를 기준으로 Worker 단위 확장 |
+| Judge Worker | 2 / 2 CPU | 2 / 2Gi | Guaranteed | 2 vCPU·`COUNT=2` 실측 조건과 동일. Redis Queue 길이·oldest age를 기준으로 KEDA가 Worker 단위 확장 |
 | AI 문제 생성 FastAPI Job | 250m / 1 CPU | 512Mi / 1Gi | Burstable | FastAPI/Python 기반. 외부 LLM 대기 중심이며 HPA 대상이 아닌 단일 Job |
 | AI 문제 전달 FastAPI Job | 100m / 500m | 256Mi / 512Mi | Burstable | FastAPI/Python 기반. 생성 결과를 읽어 Spring Core로 전달하는 단순 I/O Job |
 
@@ -330,11 +330,12 @@ prod Namespace는 Pod Security Admission Restricted 수준을 목표로 한다. 
 
 | Node Group | 주요 워크로드 | 인스턴스 | 방식 | Min / Desired / Max | 선택 이유 |
 | --- | --- | --- | --- | --- | --- |
-| `system-ng` | CoreDNS, CA, Controller | `t3.large` | On-Demand | 2 / 2 / 3 | 핵심 Add-on 격리 |
+| `system-ng` | CoreDNS, CA, Karpenter, KEDA, Controller | `t3.large` | On-Demand | 2 / 2 / 3 | 핵심 Add-on 격리 |
 | `application-ng` | Spring, AI LLM, Judge API, AI Job | `t3.xlarge` | On-Demand | 2 / 2 / 6 | burst 대응과 평시 비용 절감 |
-| `judge-ondemand-ng` | 상시 Worker 6개, Spot fallback | `c7i.2xlarge` | On-Demand | 3 / 3 / 10 | 기본 채점 용량 보장 |
-| `judge-spot-ng` | 추가 Judge Worker | C 계열 `2xlarge` | Spot | 0 / 0 / 7 | 재처리 가능한 추가 용량 |
+| `judge-base-ng` | 상시 Worker 6개 | `c7i.2xlarge` | On-Demand | 2 / 2 / 2 | 증설 전 목표 시간을 지키는 기본 채점 용량 보장 |
 | `stateful-ng` | MySQL, PostgreSQL, Redis | `m7i.xlarge` | On-Demand | 2 / 2 / 3 | CPU·메모리·EBS I/O 안정성 |
+
+`judge-dynamic`은 Managed Node Group이 아니라 Karpenter NodePool이다. 구성은 11장 Node Autoscaling에서 정의한다.
 
 ## system-ng 분리 이유
 
@@ -352,7 +353,7 @@ prod Namespace는 Pod Security Admission Restricted 수준을 목표로 한다. 
 | --- | --- | --- |
 | `system-ng` | `workload-class=system` | `dedicated=system:NoSchedule` |
 | `application-ng` | `workload-class=application` | 없음 |
-| `judge-*` | `workload-class=judge` | `dedicated=judge:NoSchedule` |
+| `judge-base-ng`, `judge-dynamic` | `workload-class=judge` | `dedicated=judge:NoSchedule` |
 | `stateful-ng` | `workload-class=stateful` | `dedicated=stateful:NoSchedule` |
 
 Label은 Pod가 선택할 노드 역할을 나타내고, Taint는 허용되지 않은 Pod의 진입을 막는다. EKS 기본 Label인 `eks.amazonaws.com/nodegroup`과 `eks.amazonaws.com/capacityType`은 그룹·구매 방식 식별에 사용한다.
@@ -362,11 +363,11 @@ Label은 Pod가 선택할 노드 역할을 나타내고, Taint는 허용되지 �
 | 워크로드 | 필수 조건 | 선호 조건·분산 |
 | --- | --- | --- |
 | Spring / AI / Judge API / Job | `workload-class=application` | 서비스별 hostname 분산 |
-| Judge Worker | `workload-class=judge`  • judge toleration | Spot 선호, hostname 분산 |
+| Judge Worker | `workload-class=judge`  • judge toleration | 상시 6개는 `judge-base-ng`, 초과분은 `judge-dynamic`. hostname 분산 |
 | DB / Redis | `workload-class=stateful`  • stateful toleration | Stateful Pod 간 hostname 분산 |
 | 시스템 Add-on | `workload-class=system`  • system toleration | Controller replica hostname 분산 |
 
-전용 Node Group 경계는 `nodeSelector`와 Taint/Toleration으로 강제한다. Spot 선호와 Pod 분산은 preferred affinity로 두어 용량 부족 시 Pending 고착을 막는다. 단일 AZ이므로 `kubernetes.io/hostname`, `maxSkew: 1`, `ScheduleAnyway`를 기본으로 사용한다.
+전용 Node Group 경계는 `nodeSelector`와 Taint/Toleration으로 강제한다. Pod 분산은 preferred affinity로 두어 용량 부족 시 Pending 고착을 막는다. Spot 우선 선택은 Karpenter NodePool이 담당한다. 단일 AZ이므로 `kubernetes.io/hostname`, `maxSkew: 1`, `ScheduleAnyway`를 기본으로 사용한다.
 
 ## PriorityClass·Drain
 
@@ -385,27 +386,109 @@ Label은 Pod가 선택할 노드 역할을 나타내고, Taint는 허용되지 �
 | Battle | Ready Pod당 RPS | CPU | 90 RPS, CPU 70% | 2 / 4 / 6 |
 | AI LLM | ActiveAIRequests | CPU | Pod당 40 active | 2 / - / 4 |
 | Judge API | RPS | CPU | 부하테스트 후 확정 | 2 / - / 4 |
-| Judge Worker | Queue depth/Ready Worker + oldest age | CPU | 4 jobs/Worker, oldest 10초 | 6 / - / 20 |
 
 | 대상 | scaleUp | scaleDown |
 | --- | --- | --- |
 | API·AI | 안정화 0초, 60초당 100% 또는 2 Pods 중 큰 증가값 | 안정화 300초, 60초당 최대 25% 또는 1 Pod 중 작은 감소값 |
-| Judge Worker | 안정화 0초, 15초당 500% 또는 30 Pods 중 큰 증가값 | 안정화 600초, 60초당 최대 20% 감소 |
 
 여러 지표를 사용하면 가장 큰 desired replica를 선택한다. custom/external metrics가 실패해도 CPU와 최소 replica가 안전망이 되도록 하고 즉시 경고한다. HPA가 관리하는 `replicas`를 GitOps가 반복 덮어쓰지 않게 필드 소유권을 분리한다.
 
-## Judge Queue 기준
+## Judge Worker KEDA
 
-Ready Worker당 Queue depth 목표는 4개다. 평균 실행 3초이면 예상 대기는 약 12초로, 20초 SLO 전에 8초의 제어 여유를 둔다. oldest message age는 10초 scale-out, 15초 경고, 20초 SLO 위반으로 판정한다.
+Judge Worker는 HTTP 요청이 아니라 Redis Queue에서 작업을 소비하므로 RPS·CPU 기반 HPA가 아닌 KEDA로 확장한다. KEDA가 생성한 HPA 1개만 사용하며, 같은 Deployment에 별도 HPA를 두지 않는다.
+
+Queue는 `judge-redis-queue`의 단일 대기열이며 모든 Worker가 공유한다.
+
+### 산정 기준
+
+| 항목 | 값 | 근거 |
+| --- | --- | --- |
+| 처리 p95 | 1.62초 | 샌드박스·컴파일 1회 재사용 개선 후 실측 |
+| Worker당 계획 처리량 | 2 jobs/s | 2 vCPU, `COUNT=2` |
+| Worker당 실측 처리량 | 1.66 jobs/s | 3차 부하테스트 |
+| 상시 처리량 | 12 jobs/s, 실측 기준 약 10 jobs/s | `judge-base-ng` 2대, Worker 6개 |
+| 노드 증설 시간 | 1~2분 | 가정값, 구축 후 측정 |
+| 백엔드 타임아웃 | 30초 | 거절선 산출 기준 |
+
+노드 증설에는 1~2분이 걸리므로 그 전까지 목표 시간을 지키는 것은 상시 노드뿐이다.
+
+| 목표 완료 시간 | **10초 (선택)** | 15초 | 20초 |
+| --- | --- | --- | --- |
+| 허용 대기 (목표 − 1.62초) | **8.38초** | 13.38초 | 18.38초 |
+| Worker당 Queue (2 × 허용 대기 × 0.8) | **13건** | 21건 | 29건 |
+| 상시 Worker 6개가 목표 안에 받는 Queue | **78건** | 126건 | 174건 |
+
+실측 처리량으로 검증하면 13건은 약 7.83초에 처리되어 허용 대기 8.38초 안에 들어온다.
+
+### Queue 구간별 동작
+
+거절선은 실측 처리량과 백엔드 타임아웃으로 산출한다. Worker당 거절선은 `1.66 × (30 − 1.62) ≈ 47건`이다.
+
+| Queue 길이 (Ready Worker 6개 기준) | 구간 | 동작 |
+| --- | --- | --- |
+| 0~78건 | 10초 안 처리 | 상시 노드가 처리 |
+| 79~282건 | 증설 구간 | 10초는 넘지만 30초 전 완료를 목표로 하고, KEDA와 Karpenter가 증설 |
+| 282건 초과 | 503 거절 | 신규 제출을 `Retry-After`와 함께 거절 |
+
+- 확장: `Worker 수 = min(20, max(6, ⌈Queue ÷ 13⌉))`
+- 거절: `Queue > Ready Worker × 47`
+- 거절 판정 위치는 구현 단계에서 확정한다.
+
+### ScaledObject
+
+| 항목 | 값 |
+| --- | --- |
+| scaleTargetRef | `cosmos-judge-worker` Deployment |
+| min / max | 6 / 20 |
+| pollingInterval | 10초 |
+| Redis 트리거 | `listLength: 13` |
+| Prometheus 트리거 | oldest message age 6초, `metricType: Value` |
+| fallback | `failureThreshold: 3`, `replicas: 6` |
+| scaleUp | 안정화 0초, 15초당 500% 또는 30 Pods 중 큰 증가값 |
+| scaleDown | 안정화 600초, 60초당 최대 20% 감소 |
+| 인증 | `TriggerAuthentication` + Secret `judge-redis-keda` |
+
+oldest age 임계값은 허용 대기 8.38초에 0.8을 곱한 값에서 산출한다. `metricType`이 기본값 `AverageValue`이면 `age ÷ 6`을 Worker 수로 계산해 사실상 증설되지 않으므로 `Value`를 사용한다. 이 트리거는 gVisor 오버헤드나 언어 비율 변화로 처리 속도가 떨어지는 경우를 잡는 역할이다.
+
+`listName`은 실행 환경의 Redis에서 확인한 키로 확정한다. 이름이 틀리면 KEDA가 오류 없이 Queue를 0으로 읽어 증설하지 않을 수 있다. Prometheus 트리거는 관측성 설계에서 해당 메트릭을 수집한 뒤 활성화한다.
+
+### Peak 검증
+
+코드 채점 Peak가 30초 지속되고 그동안 증설 노드가 도착하지 않는다고 가정한다. 제출 1건은 Worker 작업 1건으로 계산한다.
+
+| 유입량 | 계획 처리량 12 jobs/s | 실측 처리량 10 jobs/s |
+| --- | --- | --- |
+| 10 jobs/s | 충족 | 충족 |
+| 16 jobs/s | 대기 10초, 목표 미달 | 대기 18초, 목표 미달 |
+| 20 jobs/s | 대기 20초, 목표 미달 | 28초쯤부터 거절 |
+
+10초 목표는 30초 Peak 기준 유입량 약 12.6 jobs/s까지 보장한다. 그 이상의 Peak에서는 30초 안에 완료하는 것을 목표로 한다. 이 구간에서 10초 위반이 반복되면 `judge-base-ng`를 3대, Worker 9개로 늘린다.
+
+### 남은 리스크
+
+- 처리량은 Docker 실측값으로, gVisor 오버헤드와 실제 언어 비율이 반영되지 않았다. 구축 후 재측정하여 `listLength`와 거절선을 보정한다.
+- Redis Queue가 replica 1이므로 Redis 장애 시 채점 접수와 처리가 모두 중단된다.
 
 ## Node Autoscaling·Spot fallback
 
-1. HPA가 Pod를 늘리고 기존 노드에 자리가 없으면 Pod가 Pending된다.
-2. Cluster Autoscaler가 Pending Pod의 requests와 배치 조건에 맞는 Managed Node Group을 확장한다.
-3. Judge는 priority expander에서 Spot 1순위, On-Demand 2순위로 둔다.
-4. Worker 최대 20개는 상시 6개와 추가 14개다.
-5. On-Demand 최대 10대는 Spot 부족 시 fallback 비용 상한이다.
-6. 20초 Queue SLO가 노드 기동보다 짧으면 최소 실행 용량 또는 Warm Pool을 사용한다.
+| 대상 | 관리 주체 | 방식 |
+| --- | --- | --- |
+| `system-ng`, `application-ng`, `stateful-ng` | Cluster Autoscaler | Pending Pod의 requests와 배치 조건에 맞는 Managed Node Group 확장 |
+| `judge-base-ng` | 고정 2대 | 상시 Worker 6개 |
+| `judge-dynamic` | Karpenter | Burst Worker용 NodePool |
+
+| `judge-dynamic` 항목 | 값 |
+| --- | --- |
+| 인스턴스 | C 계열 `2xlarge` 이상, 복수 타입 허용 |
+| 구매 방식 | Spot 우선, 부족 시 On-Demand |
+| CPU 상한 | `limits.cpu: 64` |
+| 필요 용량 | 추가 Worker 14개, `2xlarge` 기준 5대 |
+| Taint | `dedicated=judge:NoSchedule` |
+| Spot 회수 | 중단 알림 수신 → 노드 drain → 끝나지 않은 작업 재처리 |
+
+1. KEDA가 Worker를 늘리고 `judge-base-ng`에 자리가 없으면 Worker가 Pending된다.
+2. Karpenter가 Pending Worker의 requests와 배치 조건에 맞는 노드를 생성한다.
+3. Queue가 비면 KEDA가 Worker를 축소하고, Karpenter가 빈 노드를 제거한다.
 
 ## Cluster Autoscaler와 Karpenter
 
@@ -417,7 +500,7 @@ Ready Worker당 Queue depth 목표는 4개다. 평균 실행 3초이면 예상 �
 | 수명주기 | Managed Node Group 업데이트 활용 | Drift·만료·Disruption 관리 |
 | 운영 부담 | 상대적으로 낮음 | 설정·검증 범위가 넓음 |
 
-현재는 역할과 인스턴스 계열이 명확하므로 Managed Node Group + Cluster Autoscaler를 선택한다. Judge Spot 확보 실패, Pending·Queue SLO 위반, Node Group 경계로 인한 유휴 비용이 반복되면 `judge-spot-ng`부터 Karpenter 전환을 재검토한다. 같은 용량 풀을 CA와 Karpenter가 동시에 관리하지 않도록 소유권을 분리한다.
+역할과 인스턴스 계열이 명확한 상시 Node Group은 Managed Node Group + Cluster Autoscaler를 사용한다. Judge Burst는 Spot 확보 실패에 대비해 인스턴스 타입을 넓게 허용해야 하므로 Karpenter를 사용한다. 같은 용량 풀을 CA와 Karpenter가 동시에 관리하지 않도록 `judge-base-ng`와 `judge-dynamic`의 소유권을 분리한다.
 
 VPA는 초기에는 Off 또는 recommendation-only로 사용한다. HPA 대상 Deployment에 자동 수직 확장을 동시에 적용하지 않으며 Spot fallback으로 사용하지 않는다.
 
@@ -436,7 +519,7 @@ VPA는 초기에는 Off 또는 recommendation-only로 사용한다. HPA 대상 D
 
 ResourceQuota requests 합계는 Node Group 최소 Allocatable의 70–80%를 초기 상한으로 잡아 시스템 Pod와 RollingUpdate 여유를 남긴다. prod에는 Pod 수, CPU·Memory requests/limits, PVC 수·Storage를 제한한다. AI CronJob과 Stateful 실측 전에는 최종 숫자를 확정하지 않는다.
 
-GitOps/Argo CD에서 환경별 Overlay와 변경 이력을 관리한다. 배포 전 server-side dry-run, 스키마·정책·deprecated API 검사를 수행한다. Kubernetes, Managed Node Group, CoreDNS, kube-proxy, EBS CSI, Metrics Server와 Cluster Autoscaler의 버전 호환성을 업그레이드 전에 확인한다.
+GitOps/Argo CD에서 환경별 Overlay와 변경 이력을 관리한다. 배포 전 server-side dry-run, 스키마·정책·deprecated API 검사를 수행한다. Kubernetes, Managed Node Group, CoreDNS, kube-proxy, EBS CSI, Metrics Server, Cluster Autoscaler, KEDA와 Karpenter의 버전 호환성을 업그레이드 전에 확인한다.
 
 # 13. NetworkPolicy
 
@@ -528,6 +611,7 @@ Judge Worker
 | 외부 LLM | LLM Gateway | 허용된 LLM Provider | TCP 443 | OpenAI·Anthropic·Bedrock 등 호출 |
 | DNS | 모든 통신이 필요한 Pod | CoreDNS | UDP 53 | Service·외부 도메인 조회 |
 | DNS | 모든 통신이 필요한 Pod | CoreDNS | TCP 53 | 큰 DNS 응답 및 UDP Fallback |
+| KEDA | KEDA Operator | Judge Redis Queue | TCP 6379 | Queue 길이 조회 |
 | 모니터링 | Monitoring 수집기 | 애플리케이션 Metrics Port | TCP, Metrics Port | 관측성 설계 후 추가 |
 | 기본 차단 | Auth·Battle | AI LLM FastAPI·Judge API | 전체 | Core만 AI·Judge를 호출하도록 차단 |
 | 기본 차단 | Judge API | Judge Worker | 전체 | Redis Queue 구조이므로 직접 연결 차단 |
@@ -543,7 +627,7 @@ Judge Worker
 > 클러스터 내부에서 서비스와 서비스 사이의 통신을 공통 프록시 계층이 관리하도록 만드는 인프라 구조
 >
 
-❓왜 필요할까?
+❓왜 필요할까?
 
 - 프록시를 사용해서 마이크로 서비스 간 통신을 인프라 레벨에서 관리할 수 있도록 도와준다
 - service mesh가 없다면 모든 애플리케이션 서비스는 각 공통적인 트래픽 관리, 인증, 트레이싱 등을 적용해야하는 상황이 생긴다
@@ -751,7 +835,9 @@ Global Rate Limit 수치와 fail-open/fail-close 정책은 로그인, 일반 API
 | EKS·VPC·Node Group·IAM | Terraform/CDK | Kubernetes 외부 AWS 인프라 |
 | EBS CSI Driver | EKS Managed Add-on | AWS 관리형 설치·업그레이드 사용 |
 | Envoy Gateway Controller | 공식 Helm Chart | 공식 CRD·Controller·RBAC 사용 |
-| Cluster Autoscaler | 공식 Helm Chart | Auto Discovery와 Priority Expander values 지원 |
+| Cluster Autoscaler | 공식 Helm Chart | Auto Discovery values 지원 |
+| KEDA | 공식 Helm Chart | 공식 CRD·Operator 사용 |
+| Karpenter | 공식 Helm Chart | 공식 CRD·Controller 사용 |
 | Vault Secrets Operator | 공식 Helm Chart | 공식 Controller·CRD 사용 |
 | COSMOS Application·Worker·Job | 자체 Helm Chart | Workload와 정책을 같은 배포 단위로 관리 |
 | StatefulSet·PVC | 자체 Helm Chart | 데이터 워크로드별 수명주기 분리 |
@@ -785,10 +871,13 @@ helm/
 ├── platform/
 │   ├── cosmos-foundation/
 │   ├── cosmos-network-baseline/
+│   ├── cosmos-karpenter-config/
 │   └── cosmos-gateway-config/
 └── addons-values/
     ├── envoy-gateway/
     ├── cluster-autoscaler/
+    ├── keda/
+    ├── karpenter/
     ├── vault-secrets-operator/
     └── monitoring/
 ```
@@ -815,7 +904,8 @@ helm/
 | Chart 종류 | 포함 리소스 |
 | --- | --- |
 | Spring·AI·Judge API | Deployment, Service, ServiceAccount, ConfigMap, HPA, PDB, NetworkPolicy |
-| Judge Worker | Deployment, ServiceAccount, HPA, PDB, Queue NetworkPolicy |
+| Judge Worker | Deployment, ServiceAccount, KEDA ScaledObject, TriggerAuthentication, PDB, Queue NetworkPolicy |
+| Karpenter Config | NodePool, EC2NodeClass |
 | AI Batch | CronJob, ServiceAccount, ConfigMap, NetworkPolicy |
 | Stateful | StatefulSet, Headless/ClusterIP Service, PVC template, ConfigMap, NetworkPolicy |
 | Foundation | Namespace, ResourceQuota, LimitRange, StorageClass, 공통 RBAC, PriorityClass |
@@ -865,7 +955,7 @@ StatefulSet과 PVC는 일반 애플리케이션과 별도 Chart 및 Argo CD Appl
 - 공식 Chart를 복사하거나 Fork하기 전에 확장 필드와 `extraObjects` 지원 여부를 확인한다.
 - Add-on 버전은 EKS Kubernetes 버전 호환성을 확인한 뒤 승격한다.
 
-Cluster Autoscaler의 Priority Expander ConfigMap은 별도 YAML로 만들지 않고 공식 Chart의 `expanderPriorities` 값을 사용한다. Envoy Gateway는 CRD Chart, Controller Chart, COSMOS Gateway Config Chart를 분리한다.
+Envoy Gateway는 CRD Chart, Controller Chart, COSMOS Gateway Config Chart를 분리한다.
 
 ## Argo CD 적용 방식
 
@@ -901,7 +991,7 @@ ArgoCD의 동작 흐름
 > 이미지 push와 values 변경을 하나의 CI 작업으로 묶고 git에 반영하면, 빌드 성공시 바로 배포 시작으로 이어지기 때문에 배포 승인 지점이 없어진다.
 >
 
-🔑 애플리케이션 이미지 생성과 쿠버네티스 배포를 분리
+🔑 애플리케이션 이미지 생성과 쿠버네티스 배포를 분리
 
 - 애플리케이션 CI는 코드 테스트·이미지 빌드·취약점 검사·ECR Push까지 담당한다.
 - Dev는 이미지 Push 성공 이벤트를 받은 Cloud 중앙 Job이 Dev values의 image tag·digest를 직접 Commit하고, Argo CD가 Auto Sync한다.
@@ -909,7 +999,7 @@ ArgoCD의 동작 흐름
 - Prod PR이 Merge되면 Argo CD가 Auto Sync하므로 별도의 Manual Sync는 사용하지 않는다.
 - GitOps 저장소인 Cloud 레포지토리를 배포 상태의 단일 진실 공급원으로 사용한다.
 
-⚠️ 애플리케이션이 여러개로 나눠져있기 때문에 Cloud 레포지토리를 GitOps로 사용한다
+⚠️ 애플리케이션이 여러개로 나눠져있기 때문에 Cloud 레포지토리를 GitOps로 사용한다
 
 ❓과연 레지스트리에 이미지 push 및 helm의 values.yaml를 수정해서 argocd와 sync를 맞추는 작업을 어떻게 해야될까?
 
