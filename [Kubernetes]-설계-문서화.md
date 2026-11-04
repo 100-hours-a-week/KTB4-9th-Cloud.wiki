@@ -324,6 +324,18 @@ EBS Snapshot과 DB 논리 백업을 분리하고 모두 실제 복구로 검증�
 
 prod Namespace는 Pod Security Admission Restricted 수준을 목표로 한다. 공식 DB 이미지나 쓰기 경로 때문에 예외가 필요하면 `emptyDir`·PVC 분리 가능성을 먼저 검토하고 예외 사유를 기록한다. Judge 사용자 코드 실행은 일반 애플리케이션보다 강한 격리를 적용한다.
 
+## Judge Worker 예외
+
+Judge Worker는 위 정책의 예외로 `privileged: true`를 적용한다. `isolate`가 사용자 코드 샌드박스를 만들 때 높은 권한을 사용하고, 현재 ECS 구성도 `privileged = true`로 운영 중이기 때문이다. 다른 워크로드는 `privileged: false`를 유지한다.
+
+Worker는 다음 통제를 함께 적용한다.
+
+- Taint와 `nodeSelector`로 Judge 전용 노드에만 배치한다.
+- 인터넷과 메타데이터 주소로 나가는 통신을 차단한다.
+- 노드 IAM Role과 Worker Secret은 최소 권한으로 제한한다.
+
+Restricted를 `enforce`로 적용한 Namespace에서는 Worker가 거부되므로, 적용 전에 Worker의 Namespace 분리 여부를 확정한다. gVisor 등 런타임 격리는 후속 과제로 검토한다.
+
 # 10. Scheduling
 
 ## Node Group
